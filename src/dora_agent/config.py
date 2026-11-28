@@ -6,13 +6,38 @@ No secrets live in this file or in config.toml (CLAUDE.md hard rule 5).
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from functools import lru_cache
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PROJECT_ROOT / "config.toml"
 DATA_DIR = PROJECT_ROOT / "data" / "rheinbank"
+
+
+def _section(name: str, required: tuple[str, ...]) -> dict:
+    """One [section] of config.toml, with every required setting present.
+
+    A broken file, a missing section or a missing setting stops with a plain message naming it (block 7 step e).
+    A missing file stops with Python's own message, which names the path.
+    """
+    with CONFIG_PATH.open("rb") as handle:
+        try:
+            data = tomllib.load(handle)
+        except tomllib.TOMLDecodeError as error:
+            raise ValueError(f"config.toml is not valid TOML: {error}") from None
+    section = data.get(name)
+    if not isinstance(section, dict):
+        raise ValueError(f"config.toml has no [{name}] section")
+    missing = [key for key in required if key not in section]
+    if missing:
+        raise ValueError(f"config.toml [{name}] is missing: {', '.join(missing)}")
+    return section
+
+
+def _required(settings) -> tuple[str, ...]:
+    """The settings of a dataclass that have no default value."""
+    return tuple(f.name for f in fields(settings) if f.default is MISSING)
 
 
 @dataclass(frozen=True)
@@ -32,8 +57,7 @@ class ConnectorLimits:
 @lru_cache(maxsize=1)
 def connector_limits() -> ConnectorLimits:
     """Read the [connectors] section once. Every value must be a positive whole number."""
-    with CONFIG_PATH.open("rb") as handle:
-        section = tomllib.load(handle)["connectors"]
+    section = _section("connectors", _required(ConnectorLimits))
     values = {}
     for field in fields(ConnectorLimits):
         value = section[field.name]
@@ -67,8 +91,7 @@ REASONING_EFFORTS = ("", "low", "medium", "high")
 @lru_cache(maxsize=1)
 def llm_settings() -> LlmSettings:
     """Read the [llm] section once and check every value."""
-    with CONFIG_PATH.open("rb") as handle:
-        section = tomllib.load(handle)["llm"]
+    section = _section("llm", _required(LlmSettings))
     for name in ("provider", "model", "api_key_env"):
         if not isinstance(section[name], str) or not section[name].strip():
             raise ValueError(f"config.toml [llm] {name} must be a non-empty text")
@@ -127,8 +150,7 @@ MAX_RUN_SECONDS_CAP = 3600
 @lru_cache(maxsize=1)
 def agent_limits() -> AgentLimits:
     """Read the [agent] section once. Every value must be a positive whole number."""
-    with CONFIG_PATH.open("rb") as handle:
-        section = tomllib.load(handle)["agent"]
+    section = _section("agent", _required(AgentLimits))
     values = {}
     for field in fields(AgentLimits):
         value = section[field.name]
@@ -156,8 +178,7 @@ class NotificationSettings:
 @lru_cache(maxsize=1)
 def notification_settings() -> NotificationSettings:
     """Read the [notification] section once. Every value must be a whole number from 1 to 10,000."""
-    with CONFIG_PATH.open("rb") as handle:
-        section = tomllib.load(handle)["notification"]
+    section = _section("notification", _required(NotificationSettings))
     values = {}
     for field in fields(NotificationSettings):
         value = section[field.name]

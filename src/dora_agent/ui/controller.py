@@ -27,7 +27,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from dora_agent.agent.fact_store import ReviewDecision, ReviewItem
-from dora_agent.agent.loop import AgentRun, PendingQuestion, RunProblem, RunResult
+from dora_agent.agent.loop import AgentRun, PendingQuestion, RunFailed, RunProblem, RunResult
 from dora_agent.agent.questions import QUESTIONS, SERVICE_QUESTION
 from dora_agent.agent.values import FACT_KINDS
 from dora_agent.config import PROJECT_ROOT, agent_limits
@@ -56,8 +56,8 @@ DOWNLOAD_CELL = "Download your last approved notification"
 APPROVED_STATUS = (f'Approved. NOT SENT: this tool never sends anything. Copy the text with the copy button, or '
                    f'run the notebook cell "{DOWNLOAD_CELL}" under the page to download the text and JSON files.')
 
-UNEXPECTED = ("Something went wrong. Nothing was decided or sent. The details are in the notebook's "
-              "output below the launch cell, not on this page.")
+DETAILS_BELOW = "The details are in the notebook's output below the launch cell, not on this page."
+UNEXPECTED = f"Something went wrong. Nothing was decided or sent. {DETAILS_BELOW}"
 NO_KEY_HINT = ("Add your Groq key in Colab Secrets as GROQ_API_KEY, switch on notebook access, and run the "
                "key cell again. See Troubleshooting at the top of the notebook.")
 # A reported time may be a little ahead of this machine's clock, but not more.
@@ -258,6 +258,12 @@ def _guarded(action: Callable[[], Screen], session: Session, button: str) -> Scr
         return refused(f"Not done: {problem}")
     except LlmError as error:
         return refused(f"Not done: the AI could not be used ({error}).")
+    except RunFailed as failure:
+        # The run broke (for example a bank data file is missing or broken). Its own message names only the
+        # error's type; the details go to the notebook's log output, never to the page (block 7 step e).
+        log.exception("a run could not finish")
+        session.result = None  # no result and no old questions stay on the page: the run can't go on
+        return refused(f"Not done: {failure} {DETAILS_BELOW}")
     except ValidationError as error:
         first = error.errors()[0]
         where = ".".join(str(p) for p in first.get("loc", ())) or "input"

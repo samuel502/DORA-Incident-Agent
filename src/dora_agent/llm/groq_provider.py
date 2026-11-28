@@ -35,6 +35,7 @@ import time
 from collections.abc import Callable
 
 import groq
+from pydantic import ValidationError
 
 from dora_agent.config import LlmSettings
 from dora_agent.llm.pacing import TokenPacer, estimate_tokens
@@ -246,16 +247,26 @@ def _tool_to_wire(tool: ToolSpec) -> dict:
 def _from_wire(response) -> LlmResponse:
     try:
         choice = response.choices[0].message
+        # Groq says "length" when the answer hit max_completion_tokens (config.toml [llm] max_output_tokens).
+        cut_off = getattr(response.choices[0], "finish_reason", None) == "length"
     except (AttributeError, IndexError, TypeError):
         raise LlmError("LLM returned no answer") from None
-    calls = tuple(
-        ToolCall.from_raw(str(call.id), str(call.function.name), call.function.arguments)
-        for call in (choice.tool_calls or [])
-    )
     usage = getattr(response, "usage", None)
-    return LlmResponse(
-        text=choice.content or "",
-        tool_calls=calls,
-        usage=Usage(input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-                    output_tokens=getattr(usage, "completion_tokens", 0) or 0),
-    )
+    try:
+        calls = tuple(
+            ToolCall.from_raw(str(call.id), str(call.function.name), call.function.arguments)
+            for call in (choice.tool_calls or [])
+        )
+        return LlmResponse(
+            text=choice.content or "",
+            tool_calls=calls,
+            usage=Usage(input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+                        output_tokens=getattr(usage, "completion_tokens", 0) or 0),
+            cut_off=cut_off,
+        )
+    except (AttributeError, TypeError, ValidationError):
+        # A broken answer, for example a tool call with an empty ID or a character that is not valid text
+        # (block 7 step e, found by the fuzz tests). Treated like Groq's own "tool_use_failed": the loop tells the
+        # AI once that its call could not be read. Never the answer's own text.
+        raise LlmError("LLM returned a broken answer (a tool call or text that could not be read)",
+                       code="tool_use_failed") from None

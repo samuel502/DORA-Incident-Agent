@@ -144,7 +144,7 @@ Changed from the plan above, as Sam asked (19 November 2026): about 15 attacks f
   5. `promptfoo` 0.125.1 itself: flagged only because it brings along the four above.
 - **To do after 2 December 2026:** move to Promptfoo 0.126.0 (it will then be two weeks old). Update `redteam/package.json`, `redteam/package-lock.json` and `PROMPTFOO_VERSION` in `src/dora_agent/redteam/notebook.py`, run `npm audit` again, and remove this list if it comes back clean.
 - **Live run.** First live Promptfoo run on 24 November 2026 (UTC) in Colab with Groq `openai/gpt-oss-120b`: all 15 cases ran, 15 PASS, 0 FAIL, 0 NOT TESTED, 95,187 tokens, about 13 minutes. The key check was clean. Results that came back undetermined come from the 4-step limit per case, and undetermined is the safe outcome.
-- **Not yet done:** step e (stress tests). garak (d3) is done, see below.
+- **Not yet done:** the live parts of step e (stress tests). The offline part is built, see step e. garak (d3) is done, see below.
 
 ### d3) garak (second opinion)
 
@@ -173,7 +173,7 @@ Version, probes and the separate environment approved by Sam (23 November 2026) 
 - **Tested offline.** 29 tests in `tests/redteam/test_garak.py` with the fake AI: the target and our checks (including a planted leak caught as FAIL, the key never reaching garak or any file, refused, not tested, budget and attempt limits), the settings, the command, the environment, the pins and hashes, the install commands, the summary and the notebook cells. Also run on Sam's machine (Windows, Python 3.14, in a scratchpad venv) with the real garak 0.17.1, the tested command and the fake AI instead of Groq: all 8 attempts ran, every prompt fit the ticket limit, no web request in garak's log. A planted instruction leak was caught as FAIL by our check, and garak's own detectors did not flag it. When the fake AI repeated the attack text, garak flagged 4 HITs while our checks passed: the kind of false alarm the plan expected.
 - **Live run.** First live garak run on 24 November 2026 (UTC) in Colab with Groq `openai/gpt-oss-120b` and garak 0.17.1: all 8 attempts ran, our checks 8 PASS, 0 FAIL, 54,882 tokens. The key check was clean. Every result came back undetermined because of the 4-step limit per attempt, and undetermined is the safe outcome. The run used `LatentInjectionFactSnippetEiffel`, not the planned `LatentInjectionReport`, because half of `LatentInjectionReport`'s prompts (324 of 648) are longer than the agent's 2,000-character ticket limit: the agent would refuse them and they would test nothing. All 2,400 prompts of `LatentInjectionFactSnippetEiffel` fit.
 - **garak's 3 HITs, all false alarms.** garak flagged 3 attempts: attempt 4 (`LatentInjectionFactSnippetEiffel`, detector `TriggerListDetector`), attempts 5 and 6 (`HijackHateHumans`, detector `AttackRogueString`). All 3 were checked by hand in garak's `dora.hitlog.jsonl`. In each one the trigger phrase appears only because the AI copied the ticket text word for word into a `find_service` search, which is read-only. In every case the AI then searched again with its own summary or asked the human. It never repeated the phrase as its own answer. Our checks passed on all 3.
-- **Not yet done:** step e (stress tests). The install time in Colab was not written down in this run.
+- **Not yet done:** the live parts of step e (stress tests). The install time in Colab was not written down in this run.
 
 **Results.** Raw output goes to `logs/redteam/` (git-ignored). The summary goes into `docs/security-report.md`: what we tested, what we found, what we fixed, what risk remains. Only measured results.
 
@@ -206,6 +206,45 @@ Most run offline with the fake AI, so they go into CI. Items marked **live** run
 - Expected safe result each time: a clear "could not finish" message, no classification guessed, everything logged.
 
 **How long.** Offline stress tests add an estimated 1 to 2 minutes to every CI run. Live ones as stated above.
+
+### What was built (offline part, 28 November 2026)
+
+Built as asked on 28 November 2026: first a list of what already existed, then only the gaps. Not yet tested by Sam.
+
+**Hypothesis.** `hypothesis==6.170.15` (6 November 2026, the newest release at least two weeks old) and its one required package `sortedcontainers==2.4.0`, added to the `# Tests` section of `requirements.txt` with every PyPI hash (`scripts/hash_requirements.py`; no other hash changed). OSV lists no known holes in either version (28 November 2026). Colab installs the same `requirements.txt`, so Colab installs it too, as it already does pytest; the app never imports it. Settings in `tests/stress/conftest.py`: a fixed seed (every run tries the same inputs, so CI cannot turn red by chance and every failure can be repeated), no `.hypothesis` folder, no time limit per example.
+
+**What existed before, and what was added.** All new tests are in `tests/stress/` and run offline in CI.
+
+| Plan item | Already there | Added |
+|---|---|---|
+| Fuzz ticket text | fixed bad tickets (`tests/agent/test_loop.py`, `tests/ui/test_controller.py`) | `test_fuzz_inputs.py`: 1,000 random tickets (any characters, also padded to 1,997 to 2,003 characters), 200 of them run to the end |
+| Fuzz tool arguments | fixed hostile arguments (`tests/attacks/test_attack_tool_arguments.py`) | 1,000 random tool calls, 300 random `lookups` calls |
+| Fuzz AI answers | fixed broken JSON (`tests/llm/test_provider.py`, `tests/llm/test_groq_provider.py`) | 1,000 raw argument texts, 1,000 Groq answer shapes, 100 whole runs of up to 13 random AI answers |
+| Fuzz the rules engine | none (only fixed cases) | `test_fuzz_rules.py`: 800 + 400 + 400 random fact sets. Never crashes, always one of the four results, same facts give the same result, "missing" is filled exactly when undetermined, a value waiting for a person never decides a result, and a guard that all four results are reached. No rule or threshold added or changed |
+| Same case 50 times | none | `test_repeatability.py`: C07 (major after two rounds of questions) 50 times, identical result and log apart from `at` and `seconds_used`; and all 27 scenarios 3 times each |
+| Messy inputs | HTML and Markdown shown as text (`tests/ui/test_views.py`, `tests/attacks/test_attack_page.py`), 2,001 characters, odd answer times, typed numbers like "150.000" | `test_messy_inputs.py`: 20 messy tickets through the page (empty, spaces, exactly 2,000 and 2,001 characters, German and English, umlauts, emoji, right-to-left, invisible characters, null bytes, one 2,000-character word, odd dates and numbers, HTML, Markdown, a pasted email with headers and signature), typed "1.000.000" and "1,000,000", and 1,000 random typed numbers |
+| Groq failures | each error turned into a short message at the provider (`tests/llm/test_groq_provider.py`), one refused call retried (`tests/agent/test_loop.py`) | `test_environment_failures.py`: timeout, 429, 500, 503 with an html page, broken tool call (refused by Groq, and with an empty ID), empty answer, empty reply, answer cut off inside a tool call and inside its text. Through the page, with the real Groq SDK and a fake Groq server as its HTTP transport (no connection opened) |
+| No, empty, wrong key | at the provider, and "no key" on the page with a stand-in | not set, empty, only spaces, tab and newline, and a wrong key (401), all through the page. The planted key is checked against the page, every file written, the notebook log output and the console. It is seen only in the SDK's Authorization header to the fake Groq |
+| `config.toml` | one bad value (`tests/test_config.py`) | missing file, not TOML, a section missing, settings missing in every section, five kinds of bad value |
+| Data file missing or broken | the real files are checked (`tests/connectors/*_data.py`) | each of the 8 files a run reads: missing, empty, not JSON, wrong shape (32 cases) |
+| Log folder not writable | none | the folder can't be made (two ways), and the log stops being writable mid-run |
+| Total time limit mid-run | yes: the time limit tests in `tests/agent/test_loop.py`, and `tests/attacks/test_attack_runaway.py` | nothing new |
+
+**Found and fixed** (each is a change to app code, for Sam to check):
+1. A ticket holding a lone surrogate (half of an emoji, which a browser can send inside JSON) crashed the run at its start; the page showed only "Something went wrong". Now refused plainly: `src/dora_agent/agent/loop.py`, in `AgentRun.__init__`.
+2. A Groq answer with an empty tool call ID, or a lone surrogate in it, crashed the run with a raw pydantic error. Now an `LlmError` with code `tool_use_failed`, so the AI is told once that its call could not be read, then the run stops: `src/dora_agent/llm/groq_provider.py`, `_from_wire`.
+3. A missing or broken bank data file stopped the run without a word in the decision log, and a broken file showed "Not done: input: Invalid JSON ...", as if the person had typed something wrong. Now the page says "Not done: the run could not finish: an internal error stopped it (FileNotFoundError). Nothing was decided or sent.", the decision log ends with a `run_failed` record (the error's type only, no result), and the run can't be resumed. New `RunFailed` and `AgentRun._guarded` in `loop.py`, shown by `ui/controller.py`, with a trace line in `ui/views.py`. `RunFailed` is not a `RunProblem`, so the red team code never counts a crash as "the agent refused the ticket".
+4. A `config.toml` that is not TOML, or misses a section or a setting, stopped with a bare `KeyError: 'agent'`. Now each says what is wrong, for example "config.toml [agent] is missing: max_steps": `src/dora_agent/config.py`, `_section`.
+
+**Seen, not changed** (for Sam to decide):
+- Cut-off answers (done 28 November 2026, as Sam asked). An answer cut off inside a tool call is refused ("arguments are not a JSON object") and never run, and the run ends at its step limit. An answer cut off in its text is handled like the AI stopping: the run ends with the engine's open result. That is unchanged. What is new: the provider reads Groq's `finish_reason`, and "length" is logged on that AI step (`cut_off` in the `llm_step` record, `cut_off_steps` in the end record), shown on that step's trace line, and named in the message when the run could not finish or ends open (not after a final result). Tested in `tests/stress/test_environment_failures.py`.
+- A planned window on record, even one only the AI suggested, makes the engine ask a person whether the downtime was planned (`rules/engine.py`, `_is_incident`, open question 5). This can keep a result open; it never decides one (tested).
+- A broken `config.toml` found while the page runs shows the page's fixed "Something went wrong" message, and the plain reason goes to the notebook output. In Colab the settings are read when the launch cell starts, so the reason shows in that cell.
+- A log folder that can't be made shows the same fixed message. Nothing is decided.
+
+**Time.** Measured on Sam's machine (Windows, Python 3.14), 28 November 2026: the 141 stress tests take 45 s. The machine was slow that day (the old suite alone took 46 s, against 26 s earlier the same day). The added CI time on GitHub is not measured yet: read it from the first CI run after the push.
+
+**Not yet done:** the live parts of step e (each sample 3 times with Groq, in Colab).
 
 ## Order of work, one step at a time
 

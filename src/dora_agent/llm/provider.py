@@ -100,11 +100,16 @@ class Usage(Frozen):
 
 
 class LlmResponse(Frozen):
-    """What the LLM gave back: some text, zero or more proposed tool calls, and token counts."""
+    """What the LLM gave back: some text, zero or more proposed tool calls, and token counts.
+
+    cut_off: True if the provider says the answer stopped at its length limit (Groq: finish_reason "length"), so
+    its text or tool call may be incomplete. Only logged and shown: a cut-off answer is handled like any other.
+    """
 
     text: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     usage: Usage = Usage()
+    cut_off: bool = False
 
 
 @runtime_checkable

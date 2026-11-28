@@ -46,10 +46,14 @@ an extra AI step. Calls the LLM asked for again in that answer are not repeated 
 A run can pause for the human: `start()` or `resume()` return status "needs_human" with the fixed
 questions and the list of ticket suggestions to review. The interface (block 6) or the test harness
 answers through `resume()`. The LLM never sees the human desk.
+
+If something breaks while the run works (block 7 step e: for example a bank data file is missing or broken),
+the run stops without a result: a "run_failed" record goes to the decision log and RunFailed is raised.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import time
 import uuid
@@ -92,8 +96,30 @@ TWO_SERVICES = ("not run: get_service for more than one service in one answer. P
                 f'show this incident, or ask_human with ["{SERVICE_QUESTION}"] if the records do not tell them apart.')
 
 
+def cut_off_note(steps: list[int]) -> str:
+    """One sentence naming the AI steps whose answer was cut off at the length limit (Groq: finish_reason "length")."""
+    which = ", ".join(str(step) for step in steps)
+    return (f"The AI's answer was cut off at its length limit (finish_reason \"length\") in step(s) {which}, "
+            "so it may have been incomplete.")
+
+
 class RunProblem(ValueError):
     """Bad input to a run (ticket, time, answers). Plain message, safe to show."""
+
+
+class RunFailed(RuntimeError):
+    """The run could not finish: something broke while it worked (block 7 step e, environment failures).
+
+    For example a bank data file that is missing or broken, or a decision log that can no longer be written.
+    Nothing was decided: no classification is given back. The message names only the error's type, never its
+    own text, so nothing from a file or a provider reaches the page. The original error stays attached
+    (__cause__) for the notebook's log output. Not a RunProblem: the input was fine, the run broke.
+    """
+
+    def __init__(self, error: BaseException):
+        self.error_type = type(error).__name__
+        super().__init__(f"the run could not finish: an internal error stopped it ({self.error_type}). "
+                         "Nothing was decided or sent.")
 
 
 class PendingQuestion(BaseModel):
@@ -141,6 +167,12 @@ class AgentRun:
             raise RunProblem("the ticket is empty")
         if len(ticket) > self._limits.max_ticket_chars:
             raise RunProblem(f"the ticket is longer than {self._limits.max_ticket_chars} characters")
+        try:
+            ticket.encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate (half of an emoji) can arrive inside JSON from a browser. It is not text, so it
+            # can't be stored or sent (block 7 step e, found by the fuzz tests).
+            raise RunProblem("the ticket holds a character that is not valid text (half of an emoji?)") from None
         for name, value in (("reported_at", reported_at), ("as_of", as_of)):
             if value is not None and (value.tzinfo is None or value.utcoffset() != timedelta(0)):
                 raise RunProblem(f"{name} must be a UTC time")
@@ -159,6 +191,7 @@ class AgentRun:
         self._log = DecisionLog(self.run_id, log_dir / f"{self.run_id}.jsonl" if log_dir else None)
         self._steps = self._tool_calls = self._human_rounds = 0
         self._repairing = False  # True right after a refused, unreadable tool call (one retry only)
+        self._cut_off_steps: list[int] = []  # AI steps whose answer stopped at the provider's length limit
         self._tool_path: list[str] = []
         self._logged_events = 0
         self._last_status: int | None = None  # where the newest status message is in _messages
@@ -187,7 +220,7 @@ class AgentRun:
             raise RunProblem("this run has already started")
         self._state = "stopped"
         self._segment_start = self._clock()  # the run's clock starts
-        return self._loop()
+        return self._guarded(self._loop)
 
     def resume(self, *, confirmed_by: str, answers: dict[str, Any] | None = None,
                estimates: set[str] | frozenset[str] = frozenset(),
@@ -222,6 +255,11 @@ class AgentRun:
                 desk.answer(name, answer, confirmed_by=confirmed_by, is_estimate=name in estimates)
         except StoreProblem as problem:
             raise RunProblem(str(problem)) from None
+        return self._guarded(lambda: self._go_on(confirmed_by, answers, estimates, review, queued, service))
+
+    def _go_on(self, confirmed_by: str, answers: dict[str, Any], estimates: set[str] | frozenset[str],
+               review: list[ReviewDecision] | None, queued: set[str], service: Any) -> RunResult:
+        """The rest of resume(), once the human's input is checked and stored: log it, then continue."""
         self._segment_start = self._clock()  # the run's clock goes on: the person has answered
         self._human_rounds += 1
         self._log.write("human_input", by=confirmed_by, answers=answers, estimates=sorted(estimates),
@@ -266,6 +304,29 @@ class AgentRun:
         """Seconds of working time this run has left (config.toml [agent] max_run_seconds)."""
         return self._limits.max_run_seconds - self._seconds_used()
 
+    def _guarded(self, work: Callable[[], RunResult]) -> RunResult:
+        """Do the run's work. If something breaks on the way, the run stops without a result (block 7 step e).
+
+        Known stops (limits, LLM errors, time) are handled inside the loop and end with the engine's result.
+        Anything else, such as a missing or broken bank data file, means the run could not finish: the decision
+        log gets a "run_failed" record (the error's type only), the run can't be resumed, and RunFailed is
+        raised. No classification is given back, so nothing is guessed (hard rule 1).
+        """
+        try:
+            return work()
+        except Exception as error:
+            self._state = "stopped"
+            self._worked = self._seconds_used()
+            self._segment_start = None
+            # The log itself may be what broke (a folder that can't be written): then this record is lost too,
+            # and the notebook's log output is the only trace.
+            with contextlib.suppress(Exception):
+                self._log.write("run_failed", status="stopped", error=type(error).__name__, result=None,
+                                rule_version=RULE_VERSION, steps=self._steps, tool_calls=self._tool_calls,
+                                tool_path=self._tool_path, seconds_used=round(self._worked, 1),
+                                note="the run could not finish: nothing was decided")
+            raise RunFailed(error) from error
+
     def _loop(self) -> RunResult:
         limits = self._limits
         while True:
@@ -290,10 +351,13 @@ class AgentRun:
                 return self._end("stopped", "llm_error", str(error))
             self._repairing = False
             self._steps += 1
+            if response.cut_off:
+                self._cut_off_steps.append(self._steps)
             self._log.write("llm_step", step=self._steps, text=response.text[:1000],
                             proposed=[{"tool": c.name[:60], "arguments": c.raw_arguments[:500] or c.arguments}
                                       for c in response.tool_calls],
-                            input_tokens=response.usage.input_tokens, output_tokens=response.usage.output_tokens)
+                            input_tokens=response.usage.input_tokens, output_tokens=response.usage.output_tokens,
+                            cut_off=response.cut_off)
             self._messages.append(Message(role="assistant", content=response.text,
                                           tool_calls=response.tool_calls))
             if not response.tool_calls:
@@ -553,6 +617,10 @@ class AgentRun:
         }[reason]
         if conflicts:
             message += f" {len(conflicts)} conflict(s) between a system and a human answer: please check."
+        if self._cut_off_steps and reason not in ("final_result", "needs_human"):
+            # Shown only when the run could not finish or ends with an open result, where a cut-off answer may be
+            # why. Nothing else changes: a cut-off tool call or text was handled like any other answer.
+            message += f" {cut_off_note(self._cut_off_steps)}"
         self._log.write(
             "result" if status != "needs_human" else "paused", status=status, stop_reason=reason,
             result=classification.result, summary=classification.summary, reasons=list(classification.reasons),
@@ -562,7 +630,7 @@ class AgentRun:
             questions=[q.fact_name for q in questions], review=[r.fact_name for r in review],
             facts=classification.facts.model_dump(mode="json"), rule_version=classification.rule_version,
             steps=self._steps, tool_calls=self._tool_calls, tool_path=self._tool_path,
-            seconds_used=round(self._worked, 1),
+            cut_off_steps=list(self._cut_off_steps), seconds_used=round(self._worked, 1),
         )
         return RunResult(
             run_id=self.run_id, status=status, stop_reason=reason, message=message,

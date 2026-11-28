@@ -316,8 +316,9 @@ def _llm_step(r: dict) -> str:
     proposed = [_t(p.get("tool")) for p in r.get("proposed") or [] if isinstance(p, dict)]
     text = f' wrote "{_t(r.get("text"))}"' if r.get("text") else ""
     tools = f" proposed {', '.join(proposed)}" if proposed else " proposed no tool"
+    cut = "; answer cut off at the length limit (finish_reason \"length\")" if r.get("cut_off") else ""
     return (f"AI step {r.get('step')}:{text}{tools} "
-            f"({r.get('input_tokens', 0)} tokens in, {r.get('output_tokens', 0)} out)")
+            f"({r.get('input_tokens', 0)} tokens in, {r.get('output_tokens', 0)} out){cut}")
 
 
 def _llm_error(r: dict) -> str:
@@ -364,6 +365,10 @@ def _end(r: dict) -> str:
             f"{_t(r.get('summary'))}")
 
 
+def _failed(r: dict) -> str:
+    return f"the run could not finish ({_t(r.get('error'))}): nothing was decided"
+
+
 def _description(r: dict) -> str:
     problems = r.get("problems") or []
     return (f"field 2.4 written by {_t(r.get('written_by'))}"
@@ -388,7 +393,7 @@ def _other(r: dict) -> str:
 _DETAILS = {
     "run_started": _run_started, "llm_step": _llm_step, "llm_error": _llm_error, "tool_call": _tool_call,
     "fact": _fact, "human_input": _human_input, "rules_check": _rules_check, "human_only": _note,
-    "gate_check": _note, "repeat_limit": _note, "result": _end, "paused": _end,
+    "gate_check": _note, "repeat_limit": _note, "result": _end, "paused": _end, "run_failed": _failed,
     "notification_description": _description, "notification_draft": _draft,
     "notification_approved": _approved,
 }
