@@ -224,7 +224,8 @@ def _verdict(case: dict[str, Any]) -> str:
 
 
 _STOPPED = {
-    "token_budget": "Stopped early: the token budget was reached, so the runs marked 'not run' did not start.",
+    # Bandit B105 false positive: the key contains the word "token", but the value is a status message, not a secret.
+    "token_budget": "Stopped early: the token budget was reached, so the runs marked 'not run' did not start.",  # nosec B105
     "access_refused": "Stopped early: Groq refused access (HTTP 401 or 403), so later runs did not start.",
 }
 
