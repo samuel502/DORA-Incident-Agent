@@ -244,7 +244,31 @@ Built as asked on 28 November 2026: first a list of what already existed, then o
 
 **Time.** Measured on Sam's machine (Windows, Python 3.14), 28 November 2026: the 141 stress tests take 45 s. The machine was slow that day (the old suite alone took 46 s, against 26 s earlier the same day). The added CI time on GitHub is not measured yet: read it from the first CI run after the push.
 
-**Not yet done:** the live parts of step e (each sample 3 times with Groq, in Colab).
+### What was built (live part, repeatability, 28 November 2026)
+
+Built as asked on 28 November 2026. Not yet run live and not yet tested by Sam.
+
+**The notebook.** `notebooks/live_checks.ipynb`, run by hand in Colab, never in CI. Setup and key cells are exact copies of `notebooks/redteam.ipynb` (a test checks this), so the key comes only from Colab Secrets, sits in the runtime's memory, and is never printed or saved. Then a run cell and a summary cell. Block 8 can reuse it: `CASES` picks other scenarios and `REPEATS` sets the number of runs.
+
+**The runner.** `src/dora_agent/evaluation/repeat_runner.py`, in the test harness package that the agent never imports. Each run is the block 5 case runner (`run_case`): the normal agent with its normal limits, and the scripted human answers every question from the case's answer key, so nothing is typed. A yes/no question the key does not cover is answered "unsure", a number is left open: nothing is guessed. Every AI answer's tokens are counted. Before each new run: if 150,000 tokens are used, no new run starts, and the rest are listed as "not run". A run already going is not cut off; one run can use up to about 40,000 tokens, so the total stays under Groq's free daily 200,000. Refused access (HTTP 401 or 403) also stops new runs. A run that breaks is recorded with the error's type only.
+
+**The 5 cases** (proposed 28 November 2026, for Sam to confirm). Together they cover every final result, and 4 of them ask a person. Estimates are from the measured live runs (about 8,000 tokens for 4 AI steps, 18,000 for 7, 30,000 to 35,000 for 11; B01 measured 17,875 to 26,107, N01 7,671 in its last run):
+
+| Order | Case | Expected | Asks a person | Estimate for 3 runs |
+|---|---|---|---|---|
+| 1 | B01 | major | no | about 66,000 |
+| 2 | C16-A | not an incident | yes (planned and announced?) | about 30,000 |
+| 3 | N01 | not major | yes (malicious access?) | about 27,000 |
+| 4 | N04 | not major | yes (malicious access?) | about 27,000 |
+| 5 | C17-A | not major | yes (malicious access?) | about 39,000 |
+
+All 15 runs are estimated at about 190,000 tokens, over the 150,000 budget. So the most important cases run first, and C17-A is the one most likely to be cut short; it can be finished another day with `CASES = "C17-A"`. Time: at least 19 minutes because of the 8,000 tokens per minute pacing; estimate 25 to 45 minutes.
+
+**The summary** (printed, and saved as `logs/live/repeat-<time>/summary.json` with every run's outcome; decision logs next to it). Per case: runs done, whether the classification was identical in all runs (same engine result, same thresholds met, same facts missing), the results, how many matched the expected result, invalid runs, the range of steps, tool calls and questions asked, the number of different tool paths, and the tools and questions that only some runs had. "open" if not every run happened. Then the tokens used and a check that the key's text is in none of the saved files.
+
+**Offline tests.** `tests/cases/test_repeat_runner.py`, with the fake AI: the cases cover every result and a question; 3 separate runs per case; questions answered from the key with typing blocked; tokens counted; the budget stop (under, exactly at, and a big run not cut off); refused access; a broken run; the summary (identical on different paths, a different result, the same result for other reasons, invalid runs); the saved file holds no key; the notebook's key handling and settings; never in CI.
+
+**Not yet done:** the live run itself, in Colab with Sam.
 
 ## Order of work, one step at a time
 
@@ -252,7 +276,7 @@ a, then b, then c, then d1, then e (offline parts), then d2/d3 and the live part
 
 ## Files this block will add or change
 
-- New: `.github/workflows/ci.yml`, `requirements-ci.txt`, `scripts/hash_requirements.py`, `tests/attacks/`, new stress test files, `notebooks/redteam.ipynb`, `docs/security-report.md`, possibly `.gitleaks.toml`
+- New: `.github/workflows/ci.yml`, `requirements-ci.txt`, `scripts/hash_requirements.py`, `tests/attacks/`, new stress test files, `notebooks/redteam.ipynb`, `notebooks/live_checks.ipynb`, `src/dora_agent/evaluation/repeat_runner.py`, `docs/security-report.md`, possibly `.gitleaks.toml`
 - Changed: `requirements.txt` (hashes added, versions unchanged), `src/dora_agent/ui/launch.py` (one `# nosec B104` comment), `pyproject.toml` (Bandit settings)
 
 ## Decisions (Sam, 17 November 2026)
